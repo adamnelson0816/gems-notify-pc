@@ -1,4 +1,10 @@
 import cv2
+import sys
+import os
+
+# 將 src 目錄加入 sys.path 以便匯入 config
+sys.path.append(os.path.join(os.path.dirname(os.path.dirname(__file__)), 'src'))
+
 import config
 
 print("=" * 60)
@@ -25,6 +31,7 @@ if w > 0 and h > 0:
     print(f"  Y: {y}")
     print(f"  寬度 (Width): {w}")
     print(f"  高度 (Height): {h}")
-    print(f"\n👉 請把這些數字複製下來，或是直接貼給我！")
+    print(f"  基準解析度 (Base Resolution): ({img.shape[1]}, {img.shape[0]})")
+    print(f"\n👉 請把這些數字更新到 config.py 中對應的設定！")
 else:
     print("\n沒有框選任何區域或取消了操作。")

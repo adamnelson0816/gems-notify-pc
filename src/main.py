@@ -11,6 +11,14 @@ import config
 from capture import capture_window, RokCapture
 from recognize import ImageRecognizer
 from notifier import send_notification
+import ctypes
+
+def is_window_minimized(window_title):
+    hwnd = ctypes.windll.user32.FindWindowW(None, window_title)
+    if hwnd:
+        return ctypes.windll.user32.IsIconic(hwnd) != 0
+    # 如果找不到視窗，也視為丟失
+    return True
 
 # 設定全域日誌格式
 logging.basicConfig(
@@ -40,11 +48,20 @@ def run_monitor_loop():
     while True:
         try:
             # 1. 擷取畫面
-            frame = rok_capture.grab_frame()
+            if is_window_minimized(config.WINDOW_TITLE):
+                frame = None
+            else:
+                frame = rok_capture.grab_frame()
             
             if frame is None:
+                status_time = time.strftime('%Y-%m-%d %H:%M:%S')
+                status_msg = f"[{status_time}] [WARN] 偵測狀態：遊戲視窗丟失 (請勿最小化)"
+                sys.stdout.write(f"\r{status_msg:<70}")
+                sys.stdout.flush()
+
                 consecutive_failures += 1
                 if consecutive_failures >= config.MAX_CONSECUTIVE_FAILURES:
+                    print() # 斷行，避免與狀態行重疊
                     logger.warning(f"連續 {config.MAX_CONSECUTIVE_FAILURES} 次無法擷取遊戲畫面，請檢查遊戲是否開啟。將暫停監控 30 秒...")
                     time.sleep(30)
                     consecutive_failures = 0
@@ -57,10 +74,14 @@ def run_monitor_loop():
                 current_returning = counts.get("returning", 0)
                 
                 # 3. 狀態判斷與通知邏輯
-                logger.debug(f"偵測狀態：撤退中 {current_returning} 隊 (上次紀錄: {last_returning_count} 隊)")
+                status_time = time.strftime('%Y-%m-%d %H:%M:%S')
+                status_msg = f"[{status_time}] [INFO] 偵測狀態：撤退中 {current_returning} 隊 (上次紀錄: {last_returning_count} 隊)"
+                sys.stdout.write(f"\r{status_msg:<70}")
+                sys.stdout.flush()
                 
                 # 如果目前的撤退數量比上次紀錄「多」，代表有新部隊開始撤退了
                 if current_returning > last_returning_count:
+                    print() # 換行，保留目前的狀態輸出
                     new_returning = current_returning - last_returning_count
                     logger.info(f"🔥 偵測到 {new_returning} 支部隊進入「撤退/返回」狀態！")
                     
@@ -82,6 +103,7 @@ def run_monitor_loop():
                 last_returning_count = current_returning
 
         except Exception as e:
+            print() # 換行
             logger.error(f"監控迴圈發生未預期錯誤: {e}", exc_info=True)
             
         # 4. 睡眠等待下一次迴圈
@@ -91,4 +113,5 @@ if __name__ == "__main__":
     try:
         run_monitor_loop()
     except KeyboardInterrupt:
-        logger.info("\n🛑 收到終止指令 (Ctrl+C)，安全退出監控程式。")
+        print() # 換行
+        logger.info("🛑 收到終止指令 (Ctrl+C)，安全退出監控程式。")

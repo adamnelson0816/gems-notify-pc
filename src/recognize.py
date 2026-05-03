@@ -55,16 +55,36 @@ class ImageRecognizer:
         if frame is None or frame.size == 0:
             return counts, None
             
-        # 1. 影像裁切 (Crop ROI)
-        x, y, w, h = config.ROI_TROOPS_PANEL
+        # 1. 計算自適應 ROI (方案 A)
+        frame_h, frame_w = frame.shape[:2]
+        base_w, base_h = getattr(config, 'ROI_BASE_RESOLUTION', (1920, 1080))
+        base_x, base_y, base_w_roi, base_h_roi = config.ROI_TROOPS_PANEL
+        
+        # 假設 UI 依據高度等比例縮放
+        scale = frame_h / base_h
+        
+        # X 座標相對於右邊界 (狀態欄靠右對齊)
+        right_offset = base_w - base_x
+        right_offset_scaled = int(right_offset * scale)
+        
+        # 計算縮放後的 ROI，並加上 Padding 容錯
+        pad = 30
+        x_scaled = frame_w - right_offset_scaled
+        y_scaled = int(base_y * scale)
+        w_scaled = int(base_w_roi * scale)
+        h_scaled = int(base_h_roi * scale)
+        
+        crop_x = max(0, x_scaled - pad)
+        crop_y = max(0, y_scaled - pad)
+        crop_w = min(frame_w - crop_x, w_scaled + pad * 2)
+        crop_h = min(frame_h - crop_y, h_scaled + pad * 2)
         
         # 防呆
-        frame_h, frame_w = frame.shape[:2]
-        if x + w > frame_w or y + h > frame_h:
-            logger.error(f"設定的 ROI {config.ROI_TROOPS_PANEL} 超出截圖範圍 {frame_w}x{frame_h}")
+        if crop_w <= 0 or crop_h <= 0:
+            logger.error(f"計算出的 ROI 無效，跳過辨識。")
             return counts, None
 
-        cropped_roi = frame[y:y+h, x:x+w]
+        cropped_roi = frame[crop_y:crop_y+crop_h, crop_x:crop_x+crop_w]
         debug_img = cropped_roi.copy()
         
         # 顏色標示 (撤退用紫色)
@@ -75,38 +95,68 @@ class ImageRecognizer:
 
         # 重複處理每個載入的模板
         for state_name, template_img in self.templates.items():
-            # 使用彩色比對，對遊戲圖示更準確
-            res = cv2.matchTemplate(cropped_roi, template_img, cv2.TM_CCOEFF_NORMED)
+            best_matches = []
             
-            # 印出最高的前五個配對分數供除錯
-            flat_res = res.flatten()
-            flat_res.sort()
-            top_scores = flat_res[-5:][::-1]
-            logger.debug(f"[{state_name}] 最高配對分數: {top_scores}")
+            # 多尺度比對 (Multi-scale matching)
+            # 以預估的 scale 為中心，上下浮動尋找最佳匹配
+            scales_to_test = [scale * f for f in [0.85, 0.9, 0.95, 1.0, 1.05, 1.1, 1.15]]
+            
+            top_scores_all_scales = []
+            
+            for s in scales_to_test:
+                s_w = int(template_img.shape[1] * s)
+                s_h = int(template_img.shape[0] * s)
+                
+                # 防呆：模板不能比 ROI 大，且寬高必須大於 0
+                if s_w <= 0 or s_h <= 0 or s_w > cropped_roi.shape[1] or s_h > cropped_roi.shape[0]:
+                    continue
+                    
+                resized_template = cv2.resize(template_img, (s_w, s_h))
+                
+                # 使用彩色比對
+                res = cv2.matchTemplate(cropped_roi, resized_template, cv2.TM_CCOEFF_NORMED)
+                
+                # 記錄最高分供除錯
+                top_scores_all_scales.append(np.max(res))
+                
+                loc = np.where(res >= config.MATCH_THRESHOLD)
+                
+                for pt in zip(*loc[::-1]):
+                    # 記錄：X, Y, 寬, 高, 分數
+                    best_matches.append((pt[0], pt[1], s_w, s_h, res[pt[1], pt[0]]))
 
-            loc = np.where(res >= config.MATCH_THRESHOLD)
+            if top_scores_all_scales:
+                logger.debug(f"[{state_name}] 多尺度最高配對分數: {sorted(top_scores_all_scales, reverse=True)[:3]}")
+
+            # 進行 Non-Maximum Suppression (NMS) 去除不同尺度間的重複標記
+            # 依據分數由高到低排序
+            best_matches.sort(key=lambda x: x[4], reverse=True)
+            final_matches = []
             
-            template_h, template_w = template_img.shape[:2]
-            matches = []
-            for pt in zip(*loc[::-1]):
+            for match in best_matches:
+                mx, my, mw, mh, mscore = match
                 is_new = True
-                for mx, my in matches:
-                    dist = np.sqrt((pt[0] - mx)**2 + (pt[1] - my)**2)
-                    if dist < template_h / 2:
+                for fx, fy, fw, fh in final_matches:
+                    # 如果兩個框的中心距離太近，視為同一個目標
+                    dist = np.sqrt((mx + mw/2 - (fx + fw/2))**2 + (my + mh/2 - (fy + fh/2))**2)
+                    if dist < max(mh, fh) * 0.5:
                         is_new = False
                         break
                 
                 if is_new:
-                    matches.append(pt)
-                    cv2.rectangle(debug_img, pt, (pt[0] + template_w, pt[1] + template_h), colors.get(state_name, (0, 0, 255)), 2)
+                    final_matches.append((mx, my, mw, mh))
             
-            count = len(matches)
+            count = len(final_matches)
             counts[state_name] = count
+            
+            # 畫框與計數
+            for mx, my, mw, mh in final_matches:
+                cv2.rectangle(debug_img, (mx, my), (mx + mw, my + mh), colors.get(state_name, (0, 0, 255)), 2)
             
             # 在右上/左上加上文字
             cv2.putText(
                 debug_img, 
-                f"{state_name.capitalize()}: {count}", 
+                f"{state_name.capitalize()}: {count} (Scale: {scale:.2f})", 
                 (5, text_y_offset), 
                 cv2.FONT_HERSHEY_SIMPLEX, 
                 0.5, 
@@ -127,9 +177,9 @@ if __name__ == "__main__":
     print("=" * 60)
     
     # 檢查模板是否存在
-    if not os.path.exists(config.TEMPLATE_GATHERING):
+    if not os.path.exists(config.TEMPLATE_RETURNING):
         print(f"\n[ERROR] 找不到模板圖片！")
-        print(f"請準備一張 '採集中' 的圖示截圖，儲存至：\n{config.TEMPLATE_GATHERING}")
+        print(f"請準備一張 '撤退中' 的圖示截圖，儲存至：\n{config.TEMPLATE_RETURNING}")
         exit()
         
     # 直接讀取我們在 Phase 1 錄製好的截圖進行測試

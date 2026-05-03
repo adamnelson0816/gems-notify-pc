@@ -31,7 +31,10 @@ COOLDOWN_SECONDS = 30       # 通知冷卻期（秒），防止重複通知
 MATCH_THRESHOLD = 0.74      # 模板匹配信心閾值 (0~1) 調整為 0.74 以包含分數較低的部隊
 
 # ROI 裁切區域：部隊狀態欄 (長條區域)
-# 格式：(x, y, width, height)
+# 基於什麼解析度測量出的 ROI (寬, 高)
+ROI_BASE_RESOLUTION = (1748, 1020)
+
+# 格式：(x, y, width, height) - 這是基於上述解析度的絕對座標
 ROI_TROOPS_PANEL = (1658, 230, 79, 361)
 
 # 不再需要手動設定每個部隊欄位，我們採用全區塊多重比對 (Multi-Template Matching)
