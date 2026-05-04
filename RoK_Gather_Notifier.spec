@@ -2,7 +2,7 @@
 
 
 a = Analysis(
-    ['d:\\Documents\\KVK\\KVK_tools\\gems-notify-pc\\main.py'],
+    ['src\\main.py'],
     pathex=[],
     binaries=[],
     datas=[],
